@@ -1,0 +1,16 @@
+/target/
+/dist/
+/assets/test_*.mp4
+/assets/test_*.webm
+/assets/test_*.mkv
+/docs/bench_*.json
+/docs/benchmark_*.json
+supa-password.txt
+*password*.txt
+.env
+.env.*
+*.log
+*.corrupt
+*.part
+.DS_Store
+Thumbs.db

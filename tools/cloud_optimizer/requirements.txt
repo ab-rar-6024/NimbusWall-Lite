@@ -1,0 +1,3 @@
+# No third-party Python packages are strictly required for core FFmpeg optimization.
+# Optional: Supabase Python client ONLY if uploading from Colab with your own secret key.
+requests>=2.31.0

@@ -1,0 +1,15 @@
+[package]
+name = "nw-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "NimbusWallLite"
+path = "src/main.rs"
+
+[dependencies]
+nw-core.workspace = true
+nw-win32.workspace = true
+nw-net.workspace = true
+windows.workspace = true

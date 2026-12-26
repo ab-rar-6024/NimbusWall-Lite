@@ -1,0 +1,10 @@
+[package]
+name = "nw-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+windows.workspace = true
+windows-core = "0.58"
