@@ -274,7 +274,9 @@ pub fn select_best_variant_with_hints(
             }
             PerformanceMode::Eco => 800.min(display_cap),
             PerformanceMode::Balanced => display_cap.min(2160),
-            PerformanceMode::Quality | PerformanceMode::Ultra => mode.target_max_height(),
+            PerformanceMode::OriginalFidelity
+            | PerformanceMode::Quality
+            | PerformanceMode::Ultra => mode.target_max_height(),
         },
         explicit => explicit.max_height().unwrap_or(display_cap),
     };

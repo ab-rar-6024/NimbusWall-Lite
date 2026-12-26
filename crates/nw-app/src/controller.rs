@@ -12,7 +12,9 @@ use crate::motion::MotionPackPlayer;
 use nw_core::budget::{BudgetAction, BudgetPolicy, BudgetStatus, GpuBudget, GpuBudgetController};
 use nw_core::cache::{DiskCache, IngestMeta};
 use nw_core::config::{ActiveWallpaperRef, AppConfig, PerformanceMode};
-use nw_core::library::{select_local_variant, LocalLibrary};
+use nw_core::library::{
+    auto_discover_variants, select_local_variant, variant_cost_score, LocalLibrary, LocalVariant,
+};
 use nw_core::manifest::{
     select_best_variant_with_hints, CodecHints, WallpaperItem, WallpaperManifest,
 };
@@ -31,9 +33,11 @@ use nw_win32::desktop::{
     restore_original_wallpaper_path, virtual_desktop_bounds, AttachStrategy,
 };
 use nw_win32::metrics::{ProcessMetrics, ResourceMonitor};
-use nw_win32::player::{MediaEnginePlayer, MediaEventKind};
+use nw_win32::onevpl::probe_intel_onevpl;
+use nw_win32::player::{MediaEnginePlayer, MediaEventKind, PlayerBackend};
 use nw_win32::power_win::sample_environment;
 use nw_win32::probe::probe_local_video_info;
+use nw_win32::sourcereader::SourceReaderPlayer;
 use nw_win32::startup::set_launch_at_startup;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
@@ -90,7 +94,21 @@ pub struct AppController {
     pub settings_hwnd: HWND,
     pub attach_strategy: AttachStrategy,
     pub wallpaper_attached: bool,
+    pub player_backend: PlayerBackend,
     pub player: Option<MediaEnginePlayer>,
+    pub sr_player: Option<SourceReaderPlayer>,
+    // Cumulative loop & presentation telemetry (reconciles resets across MF loops).
+    pub loop_count: u32,
+    pub cum_rendered: u64,
+    pub cum_dropped: u64,
+    pub counter_resets: u32,
+    pub decoder_recreations: u32,
+    play_started_at: Option<std::time::Instant>,
+    last_pts_secs: f64,
+    last_raw_rendered: u32,
+    last_raw_dropped: u32,
+    max_loop_stall_ms: u64,
+    last_poll_at: Option<std::time::Instant>,
     pub motion_player: Option<MotionPackPlayer>,
 
     pub playback_state: PlaybackState,
@@ -104,10 +122,12 @@ pub struct AppController {
     pub active_resolution_label: String,
     pub active_original_resolution: Option<(u32, u32)>,
     pub active_original_fps: Option<f64>,
+    pub preferred_variant_label: String,
     pub active_variant_label: String,
     pub active_variant_is_optimized: bool,
     pub active_variant_exceeds_profile: bool,
     pub active_variant_note: Option<String>,
+    pub budget_reason: Option<String>,
     pub display_resolution: (u32, u32),
     pub static_fallback_applied: bool,
     original_system_wallpaper: Option<String>,
@@ -192,7 +212,20 @@ impl AppController {
             settings_hwnd: HWND::default(),
             attach_strategy: AttachStrategy::Failed,
             wallpaper_attached: false,
+            player_backend: PlayerBackend::HwndRender,
             player: None,
+            sr_player: None,
+            loop_count: 0,
+            cum_rendered: 0,
+            cum_dropped: 0,
+            counter_resets: 0,
+            decoder_recreations: 0,
+            play_started_at: None,
+            last_pts_secs: 0.0,
+            last_raw_rendered: 0,
+            last_raw_dropped: 0,
+            max_loop_stall_ms: 0,
+            last_poll_at: None,
             motion_player: None,
             playback_state: PlaybackState::Stopped,
             user_intent: initial_intent,
@@ -209,10 +242,12 @@ impl AppController {
             active_resolution_label: "-".to_string(),
             active_original_resolution: None,
             active_original_fps: None,
+            preferred_variant_label: "Original".to_string(),
             active_variant_label: "Original".to_string(),
             active_variant_is_optimized: false,
             active_variant_exceeds_profile: false,
             active_variant_note: None,
+            budget_reason: None,
             display_resolution: {
                 let b = virtual_desktop_bounds();
                 (b.width.max(1) as u32, b.height.max(1) as u32)
@@ -237,6 +272,9 @@ impl AppController {
     }
 
     pub fn push_metrics_sample(&mut self, include_pdh: bool) {
+        if let Some(ref mut player) = self.player {
+            player.refresh_native_fps();
+        }
         let m = self.monitor.sample(include_pdh, self.pdh_generation);
         self.last_metrics = m;
         if self.cpu_history.len() >= HISTORY_CAP {
@@ -263,15 +301,32 @@ impl AppController {
         if self.playback_state == PlaybackState::Playing {
             if let Some(gpu_pct) = self.last_app_gpu_pct {
                 self.evaluate_gpu_budget(gpu_pct);
+            } else if self.config.gpu_budget != GpuBudget::Unlimited
+                && !self.config.allow_original_4k_override
+            {
+                self.budget_ctrl.observe_unavailable();
+                self.budget_reason = self.budget_ctrl.last_reason.clone();
             }
-        } else if self.config.gpu_budget == GpuBudget::Unlimited {
+        } else if self.config.gpu_budget == GpuBudget::Unlimited
+            || self.config.allow_original_4k_override
+        {
             self.budget_ctrl.status = BudgetStatus::Unlimited;
+            self.budget_reason = Some("Unlimited override enabled".to_string());
         }
     }
 
     fn evaluate_gpu_budget(&mut self, gpu_pct: f32) {
-        if self.config.allow_original_4k_override {
+        if self.config.performance_mode.is_original_fidelity() {
+            self.budget_ctrl.status = BudgetStatus::WithinBudget;
+            self.budget_reason = Some(format!(
+                "Original Fidelity: advisory only (max engine {gpu_pct:.1}%, no quality reduction)"
+            ));
+            return;
+        }
+        if self.config.allow_original_4k_override || self.config.gpu_budget == GpuBudget::Unlimited
+        {
             self.budget_ctrl.status = BudgetStatus::Unlimited;
+            self.budget_reason = Some("Unlimited override enabled".to_string());
             return;
         }
         let sorted = self.active_local_variants_sorted();
@@ -283,84 +338,100 @@ impl AppController {
             prefer_animation: self.config.prefer_animation_over_budget,
             allow_static_fallback: self.config.allow_budget_static_fallback,
             adaptive_recovery: self.config.adaptive_recovery_enabled,
-            cooldown_down_secs: 15,
+            cooldown_down_secs: 12,
             cooldown_up_secs: 45,
         };
         let now_secs = self.start_instant.elapsed().as_secs();
         let action = self
             .budget_ctrl
             .observe(gpu_pct, now_secs, policy, can_down, can_up);
+        self.budget_reason = self.budget_ctrl.last_reason.clone();
         match action {
             BudgetAction::None => {}
             BudgetAction::StepDownVariant => {
                 if let Some(i) = cur_idx.filter(|&i| i > 0) {
                     let next = &sorted[i - 1];
-                    log_info!(
-                        "budget",
-                        "GPU {:.1}% exceeded budget {}; stepping down to '{}'",
+                    let reason = format!(
+                        "GPU {:.1}% exceeded {} budget; stepped down to '{}'",
                         gpu_pct,
                         self.config.gpu_budget.display_name(),
                         next.label
                     );
+                    log_info!("budget", "{reason}");
+                    self.budget_reason = Some(reason);
                     let path = PathBuf::from(&next.path);
                     let fps = next.fps;
-                    let label = next.label.clone();
-                    self.active_variant_label = label;
-                    self.active_variant_is_optimized = true;
                     let _ = self.play_video_file(&path, fps);
                 }
             }
             BudgetAction::StepUpVariant => {
                 if let Some(i) = cur_idx.filter(|&i| i + 1 < sorted.len()) {
                     let next = &sorted[i + 1];
-                    log_info!(
-                        "budget",
-                        "GPU {:.1}% well below budget {}; recovering to '{}'",
+                    let reason = format!(
+                        "GPU {:.1}% well below {} budget; recovering to '{}'",
                         gpu_pct,
                         self.config.gpu_budget.display_name(),
                         next.label
                     );
+                    log_info!("budget", "{reason}");
+                    self.budget_reason = Some(reason);
                     let path = PathBuf::from(&next.path);
                     let fps = next.fps;
-                    let label = next.label.clone();
-                    self.active_variant_label = label;
-                    self.active_variant_is_optimized = true;
                     let _ = self.play_video_file(&path, fps);
                 }
             }
             BudgetAction::UseStaticFallback => {
-                log_info!(
-                    "budget",
-                    "GPU {:.1}% exceeded budget {}; applying static fallback",
+                let reason = format!(
+                    "GPU {:.1}% exceeded {} budget; applying static fallback",
                     gpu_pct,
                     self.config.gpu_budget.display_name()
                 );
+                log_info!("budget", "{reason}");
+                self.budget_reason = Some(reason);
                 self.enter_static_fallback(PauseReason::DesktopObscured);
             }
         }
     }
 
-    fn active_local_variants_sorted(&self) -> Vec<nw_core::library::LocalVariant> {
+    /// Returns all available hardware-compatible variants **plus the original file**
+    /// sorted strictly by hardware cost score (HEVC weighted lighter than H.264).
+    fn active_local_variants_sorted(&self) -> Vec<LocalVariant> {
         let Some(ActiveWallpaperRef::Local { id, .. }) = &self.config.active_wallpaper else {
             return Vec::new();
         };
         let Some(entry) = self.library.entries.iter().find(|e| e.id == *id) else {
             return Vec::new();
         };
-        let mut vars: Vec<_> = entry
+        let mut vars: Vec<LocalVariant> = entry
             .variants
             .iter()
             .filter(|v| v.hw_compatible && Path::new(&v.path).exists())
             .cloned()
             .collect();
-        vars.sort_by_key(|v| {
-            let cost = (v.width as u64 * v.height as u64) * v.fps.round().max(1.0) as u64;
-            (cost, v.file_size_bytes)
-        });
+        // Always include the original source so stepping down from Ultra/Original works!
+        if Path::new(&entry.path).exists()
+            && !vars
+                .iter()
+                .any(|v| v.path.eq_ignore_ascii_case(&entry.path))
+        {
+            vars.push(LocalVariant {
+                label: "Original".to_string(),
+                path: entry.path.clone(),
+                width: entry.width.unwrap_or(0),
+                height: entry.height.unwrap_or(0),
+                fps: entry.fps.unwrap_or(24.0),
+                codec: entry.codec.clone().unwrap_or_else(|| "H.264".to_string()),
+                file_size_bytes: entry.file_size_bytes,
+                sha256: String::new(),
+                profile: "original".to_string(),
+                hw_compatible: true,
+            });
+        }
+        vars.sort_by_key(|v| (variant_cost_score(v), v.file_size_bytes));
         vars
     }
 
-    fn current_variant_index(&self, sorted: &[nw_core::library::LocalVariant]) -> Option<usize> {
+    fn current_variant_index(&self, sorted: &[LocalVariant]) -> Option<usize> {
         let cur = self
             .saved_source_path
             .as_ref()
@@ -368,6 +439,30 @@ impl AppController {
         sorted
             .iter()
             .position(|v| v.path.eq_ignore_ascii_case(&cur))
+    }
+
+    /// Universally checks for pre-generated optimized variants in `%LOCALAPPDATA%\NimbusWallLite\variants\`.
+    pub fn try_auto_attach_variants_for(&mut self, entry_id: &str) {
+        let variants_root = self.paths.data_dir.join("variants");
+        let mut updated = false;
+        if let Some(entry) = self.library.entries.iter_mut().find(|e| e.id == entry_id) {
+            if entry.variants.is_empty() {
+                let found = auto_discover_variants(entry, &variants_root);
+                if !found.is_empty() {
+                    log_info!(
+                        "library",
+                        "Auto-discovered {} optimized variant(s) for '{}'",
+                        found.len(),
+                        entry.title
+                    );
+                    entry.variants = found;
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            let _ = self.library.save_atomic(&self.paths.library_file);
+        }
     }
 
     pub fn ensure_desktop_attached(&mut self) -> bool {
@@ -470,7 +565,9 @@ impl AppController {
             return;
         }
         let (w, h) = resize_wallpaper_window(self.wallpaper_hwnd, self.attach_strategy);
-        self.create_player(w, h);
+        if self.player_backend != PlayerBackend::SourceReader {
+            self.create_player(w, h);
+        }
         self.restore_active_wallpaper();
     }
 
@@ -529,10 +626,48 @@ impl AppController {
             if changed {
                 let _ = self.library.save_atomic(&self.paths.library_file);
             }
+            self.sync_actual_variant_label(path);
             self.refresh_variant_efficiency_note();
         } else {
             self.active_codec_hint = infer_codec_from_path(path);
+            self.sync_actual_variant_label(path);
         }
+    }
+
+    /// Atomically binds `active_variant_label` and `active_variant_is_optimized` strictly
+    /// to the **actual** file currently being decoded — never overwriting it with the mode's
+    /// preferred variant.
+    fn sync_actual_variant_label(&mut self, actual_path: &Path) {
+        let actual_str = actual_path.to_string_lossy();
+        if let Some(ActiveWallpaperRef::Local { id, .. }) = &self.config.active_wallpaper {
+            if let Some(entry) = self.library.entries.iter().find(|e| e.id == *id) {
+                self.active_original_resolution = entry.width.zip(entry.height);
+                self.active_original_fps = entry.fps;
+                if let Some(v) = entry
+                    .variants
+                    .iter()
+                    .find(|v| v.path.eq_ignore_ascii_case(&actual_str))
+                {
+                    self.active_variant_label = v.label.clone();
+                    self.active_variant_is_optimized = true;
+                    return;
+                }
+                if entry.path.eq_ignore_ascii_case(&actual_str) {
+                    self.active_variant_label = "Original".to_string();
+                    self.active_variant_is_optimized = false;
+                    return;
+                }
+            }
+        }
+        let fps_tag = self
+            .active_source_fps
+            .map(|f| format!(" {f:.0}fps"))
+            .unwrap_or_default();
+        self.active_variant_label = format!(
+            "{}{} {}",
+            self.active_resolution_label, fps_tag, self.active_codec_hint
+        );
+        self.active_variant_is_optimized = false;
     }
 
     pub fn refresh_variant_efficiency_note(&mut self) {
@@ -548,16 +683,26 @@ impl AppController {
                 );
                 self.active_original_resolution = entry.width.zip(entry.height);
                 self.active_original_fps = entry.fps;
-                self.active_variant_label = resolved.label;
-                self.active_variant_is_optimized = resolved.is_optimized_variant;
-                self.active_variant_exceeds_profile = resolved.exceeds_profile;
-                self.active_variant_note = if resolved.is_optimized_variant {
-                    Some(format!(
-                        "Optimized variant: {} ({})",
-                        self.active_variant_label,
-                        self.config.performance_mode.display_name()
-                    ))
-                } else if resolved.exceeds_profile {
+                self.preferred_variant_label = resolved.label;
+                self.active_variant_exceeds_profile =
+                    !self.active_variant_is_optimized && resolved.exceeds_profile;
+                if let Some(ref actual_p) = self.saved_source_path {
+                    self.sync_actual_variant_label(&actual_p.clone());
+                }
+                self.active_variant_note = if self.active_variant_is_optimized {
+                    if self.active_variant_label != self.preferred_variant_label {
+                        Some(format!(
+                            "Active: {} (budget-adjusted from {})",
+                            self.active_variant_label, self.preferred_variant_label
+                        ))
+                    } else {
+                        Some(format!(
+                            "Active: {} ({})",
+                            self.active_variant_label,
+                            self.config.performance_mode.display_name()
+                        ))
+                    }
+                } else if self.active_variant_exceeds_profile {
                     Some("Original 4K video — optimized variant unavailable.".to_string())
                 } else {
                     None
@@ -582,30 +727,74 @@ impl AppController {
     }
 
     fn create_player(&mut self, w: i32, h: i32) {
-        match MediaEnginePlayer::new(
-            self.wallpaper_hwnd,
-            self.main_hwnd,
-            w,
-            h,
-            self.config.gpu_preference,
-            self.config.mute_audio,
-        ) {
-            Ok(p) => {
-                self.pdh_generation = self.pdh_generation.wrapping_add(1);
-                log_info!(
-                    "player",
-                    "Initialized MediaEngine on GPU '{}' ({})",
-                    p.adapter_info.description,
-                    p.adapter_reason
-                );
-                self.player = Some(p);
+        if self.player_backend == PlayerBackend::OneVpl {
+            let probe = probe_intel_onevpl();
+            log_info!("onevpl", "{}", probe.detail);
+            log_info!(
+                "onevpl",
+                "Delegating MP4 demux/present to Native HWND (MF) — full raw-bitstream oneVPL decode requires Annex-B demuxer & C-SDK surface allocator"
+            );
+        }
+        let chain = match self.player_backend {
+            PlayerBackend::DirectComp => vec![
+                PlayerBackend::DirectComp,
+                PlayerBackend::HwndRender,
+                PlayerBackend::FrameServer,
+            ],
+            PlayerBackend::HwndRender | PlayerBackend::OneVpl | PlayerBackend::SourceReader => {
+                vec![PlayerBackend::HwndRender, PlayerBackend::FrameServer]
             }
-            Err(e) => {
-                log_error!("player", "MediaEngine init failed: {e}");
-                self.status_message = format!("Video engine init failed: {e}");
-                self.playback_state = PlaybackState::Error;
+            PlayerBackend::FrameServer => vec![PlayerBackend::FrameServer],
+        };
+        let mut last_err = String::new();
+        for backend in chain {
+            match MediaEnginePlayer::new_with_backend(
+                self.wallpaper_hwnd,
+                self.main_hwnd,
+                w,
+                h,
+                self.config.gpu_preference,
+                self.config.mute_audio,
+                backend,
+            ) {
+                Ok(p) => {
+                    self.pdh_generation = self.pdh_generation.wrapping_add(1);
+                    self.decoder_recreations = self.decoder_recreations.wrapping_add(1);
+                    if backend != self.player_backend {
+                        log_warn!(
+                            "player",
+                            "Preferred backend {} unavailable; fell back to {}",
+                            self.player_backend.label(),
+                            backend.label()
+                        );
+                    }
+                    log_info!(
+                        "player",
+                        "Initialized MediaEngine [backend={} #{}] on GPU '{}' ({})",
+                        p.backend.label(),
+                        self.decoder_recreations,
+                        p.adapter_info.description,
+                        p.adapter_reason
+                    );
+                    self.player = Some(p);
+                    return;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    log_warn!(
+                        "player",
+                        "Backend {} init failed: {last_err}",
+                        backend.label()
+                    );
+                }
             }
         }
+        log_error!(
+            "player",
+            "All MediaEngine backends failed (last error: {last_err})"
+        );
+        self.status_message = format!("Video engine init failed: {last_err}");
+        self.playback_state = PlaybackState::Error;
     }
 
     pub fn restore_active_wallpaper(&mut self) {
@@ -614,6 +803,7 @@ impl AppController {
         };
         match active {
             ActiveWallpaperRef::Local { id, path } => {
+                self.try_auto_attach_variants_for(&id);
                 if let Some(entry) = self.library.entries.iter().find(|e| e.id == id).cloned() {
                     let (_, disp_h) = self.display_resolution;
                     let resolved = select_local_variant(
@@ -626,9 +816,7 @@ impl AppController {
                     let target = PathBuf::from(&resolved.path);
                     self.active_original_resolution = entry.width.zip(entry.height);
                     self.active_original_fps = entry.fps;
-                    self.active_variant_label = resolved.label;
-                    self.active_variant_is_optimized = resolved.is_optimized_variant;
-                    self.active_variant_exceeds_profile = resolved.exceeds_profile;
+                    self.preferred_variant_label = resolved.label;
                     if target.exists() {
                         let _ = self.play_video_file(&target, resolved.fps.unwrap_or(24.0));
                         return;
@@ -709,8 +897,56 @@ impl AppController {
         if self.playback_state == PlaybackState::ShuttingDown {
             return false;
         }
-        // Explicitly release any active selective-motion pack when switching to video.
+        // Explicitly release any active selective-motion pack or SourceReader when switching to video.
         self.motion_player = None;
+        if let Some(mut sr) = self.sr_player.take() {
+            sr.shutdown();
+        }
+        // Reset per-file cumulative loop/frame telemetry.
+        self.loop_count = 0;
+        self.cum_rendered = 0;
+        self.cum_dropped = 0;
+        self.counter_resets = 0;
+        self.play_started_at = None;
+        self.last_pts_secs = 0.0;
+        self.last_raw_rendered = 0;
+        self.last_raw_dropped = 0;
+        self.max_loop_stall_ms = 0;
+        self.last_poll_at = None;
+
+        if self.player_backend == PlayerBackend::SourceReader {
+            if !self.ensure_desktop_attached() {
+                return false;
+            }
+            if let Some(mut old) = self.player.take() {
+                old.shutdown();
+            }
+            let _ = resize_wallpaper_window(self.wallpaper_hwnd, self.attach_strategy);
+            self.saved_source_path = Some(path.to_path_buf());
+            self.probe_and_update_active_meta(path);
+            match SourceReaderPlayer::start(self.wallpaper_hwnd, path, self.config.gpu_preference) {
+                Ok(sr) => {
+                    log_info!(
+                        "player",
+                        "State=Playing [backend=IMFSourceReader] GPU='{}' source={}",
+                        sr.adapter_name,
+                        path.display()
+                    );
+                    self.sr_player = Some(sr);
+                    self.playback_state = PlaybackState::Playing;
+                    self.pause_reason = None;
+                    self.status_message = "Playing (IMFSourceReader)".to_string();
+                    let _ = self.config.save_atomic(&self.paths.config_file);
+                    return true;
+                }
+                Err(e) => {
+                    log_error!("player", "SourceReader start failed: {e}");
+                    self.playback_state = PlaybackState::Error;
+                    self.status_message = format!("SourceReader error: {e}");
+                    return false;
+                }
+            }
+        }
         // Explicitly clear manual Stop / Pause intent when user plays a wallpaper.
         self.user_intent = UserIntent::Play;
         self.config.user_stopped = false;
@@ -727,6 +963,8 @@ impl AppController {
             let (w, h) = resize_wallpaper_window(self.wallpaper_hwnd, self.attach_strategy);
             self.create_player(w, h);
         }
+        // Set saved_source_path FIRST so metadata syncing always matches the actual decoder source.
+        self.saved_source_path = Some(path.to_path_buf());
         // Probe actual container, codec (H.264/HEVC/AV1/VP9), resolution, and source FPS via MF!
         self.probe_and_update_active_meta(path);
         let effective_fps = self.active_source_fps.unwrap_or(fps_hint).max(6.0);
@@ -758,9 +996,16 @@ impl AppController {
     }
 
     pub fn apply_local_entry(&mut self, index: usize) {
-        let Some(entry) = self.library.entries.get(index).cloned() else {
+        let Some(mut entry) = self.library.entries.get(index).cloned() else {
             return;
         };
+        // Reset rolling GPU budget telemetry when changing wallpapers (keep global target!).
+        self.budget_ctrl.reset();
+        self.budget_reason = None;
+        self.try_auto_attach_variants_for(&entry.id);
+        if let Some(updated) = self.library.entries.iter().find(|e| e.id == entry.id) {
+            entry = updated.clone();
+        }
         self.config.active_wallpaper = Some(ActiveWallpaperRef::Local {
             id: entry.id.clone(),
             path: entry.path.clone(),
@@ -777,6 +1022,7 @@ impl AppController {
         );
         self.active_original_resolution = entry.width.zip(entry.height);
         self.active_original_fps = entry.fps;
+        self.preferred_variant_label = resolved.label.clone();
         self.active_variant_label = resolved.label.clone();
         self.active_variant_is_optimized = resolved.is_optimized_variant;
         self.active_variant_exceeds_profile = resolved.exceeds_profile;
@@ -800,6 +1046,9 @@ impl AppController {
         self.stop_video_timer();
         if let Some(ref mut player) = self.player {
             player.pause();
+        }
+        if let Some(ref sr) = self.sr_player {
+            sr.set_paused(true);
         }
         self.playback_state = PlaybackState::UserPaused;
         self.pause_reason = Some(PauseReason::User);
@@ -927,6 +1176,9 @@ impl AppController {
             drop(player);
             self.pdh_generation = self.pdh_generation.wrapping_add(1);
         }
+        if let Some(mut sr) = self.sr_player.take() {
+            sr.shutdown();
+        }
         self.motion_player = None;
 
         self.detach_wallpaper_host();
@@ -939,13 +1191,14 @@ impl AppController {
     }
 
     pub fn set_performance_mode(&mut self, mode: PerformanceMode) {
+        // Never silently disable or reset the global GPU budget when switching modes!
         self.config.performance_mode = mode;
         let _ = self.config.save_atomic(&self.paths.config_file);
-        self.refresh_variant_efficiency_note();
         self.status_message = format!("Performance mode: {}", mode.display_name());
 
         // Automatically switch active local wallpaper to its matching optimized variant!
         if let Some(ActiveWallpaperRef::Local { id, .. }) = self.config.active_wallpaper.clone() {
+            self.try_auto_attach_variants_for(&id);
             if let Some(entry) = self.library.entries.iter().find(|e| e.id == id).cloned() {
                 let (_, disp_h) = self.display_resolution;
                 let resolved = select_local_variant(
@@ -955,9 +1208,7 @@ impl AppController {
                     !self.power_snap.on_ac_power,
                     self.config.allow_original_4k_override,
                 );
-                self.active_variant_label = resolved.label.clone();
-                self.active_variant_is_optimized = resolved.is_optimized_variant;
-                self.active_variant_exceeds_profile = resolved.exceeds_profile;
+                self.preferred_variant_label = resolved.label.clone();
                 let current_path = self
                     .saved_source_path
                     .as_ref()
@@ -969,9 +1220,10 @@ impl AppController {
                 {
                     log_info!(
                         "player",
-                        "Auto-switching variant for mode '{}': {}",
+                        "Auto-switching variant for mode '{}': {} (global GPU budget={} preserved)",
                         mode.display_name(),
-                        resolved.label
+                        resolved.label,
+                        self.config.gpu_budget.display_name()
                     );
                     let _ = self
                         .play_video_file(Path::new(&resolved.path), resolved.fps.unwrap_or(24.0));
@@ -979,6 +1231,7 @@ impl AppController {
                 }
             }
         }
+        self.refresh_variant_efficiency_note();
         self.evaluate_power_now(true);
     }
 
@@ -1038,6 +1291,9 @@ impl AppController {
                 }
                 self.playback_state = PlaybackState::Playing;
                 self.paused_since = None;
+                if self.play_started_at.is_none() {
+                    self.play_started_at = Some(std::time::Instant::now());
+                }
                 self.start_video_timer();
                 if let Some(started) = self.resume_started_at.take() {
                     let ms = started.elapsed().as_millis() as u64;
@@ -1112,6 +1368,54 @@ impl AppController {
         }
     }
 
+    /// Reconciles `IMFMediaEngineEx::GetStatistics` deltas into true cumulative session
+    /// totals and detects every loop boundary (`pts` wrap) and counter reset.
+    fn poll_cumulative_frame_telemetry(&mut self, player: &MediaEnginePlayer) {
+        let pts = player.current_time_secs();
+        let looped = self.last_pts_secs > 1.0 && pts + 0.5 < self.last_pts_secs;
+        if let Some(st) = player.frame_stats() {
+            let mut reset_detected = false;
+            if st.frames_rendered >= self.last_raw_rendered {
+                self.cum_rendered += (st.frames_rendered - self.last_raw_rendered) as u64;
+            } else {
+                self.cum_rendered += st.frames_rendered as u64;
+                reset_detected = true;
+            }
+            if st.frames_dropped >= self.last_raw_dropped {
+                self.cum_dropped += (st.frames_dropped - self.last_raw_dropped) as u64;
+            } else {
+                self.cum_dropped += st.frames_dropped as u64;
+                reset_detected = true;
+            }
+            if reset_detected {
+                self.counter_resets = self.counter_resets.wrapping_add(1);
+            }
+            self.last_raw_rendered = st.frames_rendered;
+            self.last_raw_dropped = st.frames_dropped;
+
+            if looped || reset_detected {
+                if looped {
+                    self.loop_count = self.loop_count.wrapping_add(1);
+                }
+                log_info!(
+                    "loop",
+                    "loop=#{} pts={:.2}s prev_pts={:.2}s raw_r={} raw_d={} cum_r={} cum_d={} reset={} resets={} priv_cmt={:.1}MB",
+                    self.loop_count,
+                    pts,
+                    self.last_pts_secs,
+                    st.frames_rendered,
+                    st.frames_dropped,
+                    self.cum_rendered,
+                    self.cum_dropped,
+                    reset_detected,
+                    self.counter_resets,
+                    self.last_metrics.private_committed_mb
+                );
+            }
+        }
+        self.last_pts_secs = pts;
+    }
+
     pub fn on_power_poll(&mut self) {
         if self.playback_state.is_terminal_or_stopped()
             || self.power_snap.system_sleeping
@@ -1119,6 +1423,64 @@ impl AppController {
             || !self.power_snap.display_on
         {
             return;
+        }
+        // Sample cumulative frame/loop telemetry on every 1.5s poll while actively playing.
+        if self.playback_state == PlaybackState::Playing {
+            let mut snap_data = None;
+            if let Some(ref player) = self.player {
+                snap_data = Some((player.current_time_secs(), player.frame_stats()));
+            }
+            if let Some((pts, st_opt)) = snap_data {
+                let looped = self.last_pts_secs > 1.0 && pts + 0.5 < self.last_pts_secs;
+                if let Some(st) = st_opt {
+                    let now_i = std::time::Instant::now();
+                    if let Some(prev_i) = self.last_poll_at {
+                        let dt_ms = now_i.duration_since(prev_i).as_millis() as u64;
+                        if dt_ms > self.max_loop_stall_ms {
+                            self.max_loop_stall_ms = dt_ms;
+                        }
+                    }
+                    self.last_poll_at = Some(now_i);
+                    let mut reset_detected = false;
+                    if st.frames_rendered >= self.last_raw_rendered {
+                        self.cum_rendered += (st.frames_rendered - self.last_raw_rendered) as u64;
+                    } else {
+                        self.cum_rendered += st.frames_rendered as u64;
+                        reset_detected = true;
+                    }
+                    if st.frames_dropped >= self.last_raw_dropped {
+                        self.cum_dropped += (st.frames_dropped - self.last_raw_dropped) as u64;
+                    } else {
+                        self.cum_dropped += st.frames_dropped as u64;
+                        reset_detected = true;
+                    }
+                    if reset_detected {
+                        self.counter_resets = self.counter_resets.wrapping_add(1);
+                    }
+                    self.last_raw_rendered = st.frames_rendered;
+                    self.last_raw_dropped = st.frames_dropped;
+                    if looped || reset_detected {
+                        if looped {
+                            self.loop_count = self.loop_count.wrapping_add(1);
+                        }
+                        log_info!(
+                            "loop",
+                            "loop=#{} pts={:.2}s prev_pts={:.2}s raw_r={} raw_d={} cum_r={} cum_d={} reset={} resets={} priv_cmt={:.1}MB",
+                            self.loop_count,
+                            pts,
+                            self.last_pts_secs,
+                            st.frames_rendered,
+                            st.frames_dropped,
+                            self.cum_rendered,
+                            self.cum_dropped,
+                            reset_detected,
+                            self.counter_resets,
+                            self.last_metrics.private_committed_mb
+                        );
+                    }
+                }
+                self.last_pts_secs = pts;
+            }
         }
         sample_environment(&mut self.power_snap, std::process::id());
         self.evaluate_power_now(false);
@@ -1140,7 +1502,7 @@ impl AppController {
             }
         }
 
-        // Low-frequency background GPU budget enforcement (every ~9s) when playing
+        // Low-frequency background GPU budget enforcement (every ~6s) when playing
         // with an active budget, without requiring the Settings window to remain open.
         // Release PDH handles when paused/stopped/Unlimited to preserve zero idle overhead.
         if self.playback_state == PlaybackState::Playing
@@ -1149,7 +1511,7 @@ impl AppController {
         {
             if self.settings_hwnd.0.is_null() {
                 self.bg_budget_poll_tick = self.bg_budget_poll_tick.wrapping_add(1);
-                if self.bg_budget_poll_tick.is_multiple_of(6) {
+                if self.bg_budget_poll_tick.is_multiple_of(4) {
                     let m = self.monitor.sample(true, self.pdh_generation);
                     self.last_metrics = m;
                     self.last_app_gpu_pct = GpuBudgetController::max_engine_pct(
@@ -1160,6 +1522,9 @@ impl AppController {
                     );
                     if let Some(gpu_pct) = self.last_app_gpu_pct {
                         self.evaluate_gpu_budget(gpu_pct);
+                    } else {
+                        self.budget_ctrl.observe_unavailable();
+                        self.budget_reason = self.budget_ctrl.last_reason.clone();
                     }
                 }
             }
@@ -1630,6 +1995,16 @@ impl AppController {
     }
 
     pub fn start_video_timer(&self) {
+        // Native HWND and DirectComposition modes are fully event/vsync-driven:
+        // zero SetTimer CPU wakeups and zero TransferVideoFrame polling!
+        if self.motion_player.is_none()
+            && self
+                .player
+                .as_ref()
+                .is_some_and(|p| !p.backend.needs_render_timer())
+        {
+            return;
+        }
         let interval = tick_interval_ms(self.active_fps_hint);
         unsafe {
             let _ = SetTimer(self.main_hwnd, TIMER_VIDEO_TICK, interval, None);
@@ -1651,7 +2026,60 @@ impl AppController {
             let _ = KillTimer(self.main_hwnd, TIMER_PERF_UI);
         }
         self.monitor.release_gpu_counters();
+        if let Some(mut sr) = self.sr_player.take() {
+            let s = sr.snapshot();
+            log_info!(
+                "stats",
+                "backend=IMFSourceReader decoded={} presented={} dropped={} loops={} gpu_surfaces={} cpu_fallbacks={} last_pts_ms={} res={}x{}",
+                s.frames_decoded,
+                s.frames_presented,
+                s.frames_dropped,
+                s.loop_count,
+                s.gpu_surfaces,
+                s.cpu_fallbacks,
+                s.last_pts_ms,
+                s.video_w,
+                s.video_h
+            );
+            sr.shutdown();
+        }
         if let Some(mut player) = self.player.take() {
+            self.poll_cumulative_frame_telemetry(&player);
+            let elapsed_ms = self
+                .play_started_at
+                .map(|t| t.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            let rate = player.playback_rate();
+            let avg_fps = if elapsed_ms > 0 {
+                self.cum_rendered as f64 / (elapsed_ms as f64 / 1000.0)
+            } else {
+                0.0
+            };
+            let drop_pct = if self.cum_rendered + self.cum_dropped > 0 {
+                self.cum_dropped as f64 / (self.cum_rendered + self.cum_dropped) as f64 * 100.0
+            } else {
+                0.0
+            };
+            if let Some(st) = player.frame_stats() {
+                log_info!(
+                    "stats",
+                    "backend={} elapsed_ms={} rate={:.2} avg_fps={:.2} drop_pct={:.2}% raw_r={} raw_d={} corrupted={} cum_r={} cum_d={} loops={} resets={} recreations={} max_poll_gap_ms={}",
+                    player.backend.label(),
+                    elapsed_ms,
+                    rate,
+                    avg_fps,
+                    drop_pct,
+                    st.frames_rendered,
+                    st.frames_dropped,
+                    st.frames_corrupted,
+                    self.cum_rendered,
+                    self.cum_dropped,
+                    self.loop_count,
+                    self.counter_resets,
+                    self.decoder_recreations,
+                    self.max_loop_stall_ms
+                );
+            }
             player.shutdown();
             drop(player);
         }

@@ -1,20 +1,16 @@
-# NimbusWall Lite — Known Limitations (`v1.3.0`)
+# NimbusWall Lite — Known Limitations (`v1.4.2`)
 
-1. **No universal Windows hard per-process GPU cap**:
-   The Adaptive GPU Budget Controller (`1%..Unlimited`) steers variant selection via rolling PDH measurements, hysteresis, and cooldowns — it cannot hard-throttle the Windows GPU scheduler.
-2. **Original `4K60 H.264` cannot fit inside a `2%` GPU budget**:
-   `Samurai VS Dragon.mp4` (`3840×2160 @ 60 FPS`, H.264 High L4.0, 10s GOP) requires `38.29%` Video Decode / `43.71%` Video Processing on Intel Iris Xe. Pre-encoded `1920×1200@8/10 HEVC` variants achieve `1.0–1.86%` Dec / `1.86–2.00%` VP at native resolution.
-3. **Desktop composition blocks hardware Multiplane Overlays (MPO) behind icons**:
-   On Windows 11 24H2+/26H2, `SHELLDLL_DefView` sits above `WallpaperHost` inside `Progman`, preventing hardware overlay promotion and shifting NV12→BGRA color conversion into DWM if NV12 swap chains were used.
-4. **`power.rs` forces `pause_obscured = true` in `AutoEfficiency` / `Eco` / `UltraEco`**:
-   These three modes always pause/Deep Suspend when the desktop is covered by a maximized window, even if individual occlusion toggles are unchecked.
-5. **`.nwp` selective motion is experimental & opt-in**:
-   It achieves `14.46 MB` PrivWS and `0%` VideoDecode/VideoProcessing, but renders stylized accent regions over a static background rather than arbitrary full-motion video. Loaded via `--motion-pack <dir>`.
-6. **Binary size slightly exceeds 1 MB**:
-   `v1.3.0` is `1,067.0 KB` (`1,092,608 B`) due to embedded multi-resolution ICO branding, Direct2D/DirectWrite UI, GPU budget logic, and `.nwp` renderer.
-7. **Media Foundation codec extensions**:
-   H.264 is built in; HEVC, VP9, and AV1 require Microsoft Store Video Extensions.
-8. **Unsigned build / SmartScreen**:
-   No paid code-signing certificate; Windows SmartScreen may prompt on first run.
-9. **Pending interactive OS checks**:
-   Un-obscured 10-min active Samurai soak, Task Manager visual check, desktop icon drag, `Win+L`, sleep/resume, Explorer restart, reboot auto-start, DC battery discharge, and hybrid-dGPU/multi-monitor testing.
+1. **`DirectComposition` black output on Windows 11 Build `26300` (`Progman` child `WS_EX_LAYERED`)**:
+   Live `PrintWindow(Progman)` captures verified `0/156` pitch-black pixels with `--backend dcomp` (even after fixing immediate `SetRoot` + `Commit` and removing conflicting `EnableWindowlessSwapchainMode(true)`). **`Native HWND (MF)`** is therefore the default backend (`156/156` full-color pixels verified behind desktop icons, `0.00%` dropped frames, `~114 MB` less shared GPU memory).
+2. **Hardware floor for original `4K60 H.264` decoding**:
+   Pure `MFVideoFormat_NV12` DXVA hardware decoding of `Samurai VS Dragon.mp4` (`3840×2160 @ 60 FPS`) consumes `34.89%` Video Decode and `240.02 MB` GpuSh on Intel Iris Xe. Achieving `1–2%` GPU utilization requires manually selecting `Eco`/`Auto Efficiency` with pre-encoded lower-resolution/lower-FPS variants.
+3. **No universal Windows hard per-process GPU cap**:
+   In efficiency modes, the global GPU budget (`1%..10%`, default `2%`) uses **max single GPU engine** as a proxy metric with rolling averages, hysteresis, and cooldowns. In `Original Fidelity` mode, the GPU budget is advisory only.
+4. **No independent `PresentMon`/ETW physical scanout measurement yet**:
+   `RENDERED FPS` and `cum_r` report Media Foundation presenter submissions, not independent display scanout counts.
+5. **Binary size slightly above 1 MB**:
+   `v1.4.2` is `1,178,112 B` (`1,150.5 KB`) with embedded icons, Direct2D/DirectWrite UI, GPU budget logic, universal variant discovery, `.nwp` renderer, and `oneVPL`/`SourceReader` probes.
+6. **Unsigned build / SmartScreen & Media Foundation codec extensions**:
+   Windows SmartScreen may display an unknown-publisher notice on first run. HEVC/AV1/VP9 require their respective Windows hardware/extension decoders.
+7. **Intel `oneVPL` backend status**:
+   `libvpl.dll` (`VPL 2.15.0.0`) is probed dynamically as a hardware capability check (`IMPL=0x302`, `API=2.15`); playback delegates to `Native HWND (MF)`.

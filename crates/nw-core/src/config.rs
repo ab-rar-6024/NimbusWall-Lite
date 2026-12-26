@@ -21,17 +21,19 @@ pub const MAX_DEEP_SUSPEND_SECS: u64 = 3600;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PerformanceMode {
+    #[default]
+    OriginalFidelity,
     UltraEco,
     Eco,
     Balanced,
     Quality,
     Ultra,
-    #[default]
     AutoEfficiency,
 }
 
 impl PerformanceMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::OriginalFidelity,
         Self::AutoEfficiency,
         Self::UltraEco,
         Self::Eco,
@@ -42,6 +44,7 @@ impl PerformanceMode {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::OriginalFidelity => "Original",
             Self::UltraEco => "Ultra Eco",
             Self::Eco => "Eco",
             Self::Balanced => "Balanced",
@@ -51,11 +54,21 @@ impl PerformanceMode {
         }
     }
 
+    /// Returns true when the mode must play the exact original file with zero
+    /// automatic quality reduction or variant switching.
+    pub fn is_original_fidelity(self) -> bool {
+        matches!(self, Self::OriginalFidelity)
+    }
+
     pub fn target_max_height(self) -> u32 {
         match self {
             Self::UltraEco => 800,
             Self::Eco => 1080,
-            Self::AutoEfficiency | Self::Balanced | Self::Quality | Self::Ultra => 2160,
+            Self::OriginalFidelity
+            | Self::AutoEfficiency
+            | Self::Balanced
+            | Self::Quality
+            | Self::Ultra => 2160,
         }
     }
 
@@ -65,7 +78,7 @@ impl PerformanceMode {
             Self::Eco => 15.0,
             Self::AutoEfficiency | Self::Balanced => 24.0,
             Self::Quality => 30.0,
-            Self::Ultra => 60.0,
+            Self::OriginalFidelity | Self::Ultra => 60.0,
         }
     }
 
@@ -229,7 +242,7 @@ impl Default for AppConfig {
             battery_saver_behavior: BatterySaverBehavior::StaticWallpaper,
             gpu_preference: GpuPreference::Automatic,
             default_video_quality: VideoQuality::Native,
-            performance_mode: PerformanceMode::AutoEfficiency,
+            performance_mode: PerformanceMode::OriginalFidelity,
             cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
             max_download_mb: DEFAULT_MAX_DOWNLOAD_MB,
             catalog_url: String::new(),
@@ -347,7 +360,7 @@ mod tests {
         assert_eq!(loaded.config.debounce_ms, 250);
         assert_eq!(
             loaded.config.performance_mode,
-            PerformanceMode::AutoEfficiency
+            PerformanceMode::OriginalFidelity
         );
         assert_eq!(loaded.config.default_video_quality, VideoQuality::Native);
         assert!(loaded.config.mute_audio);
@@ -374,6 +387,6 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(r#"{"cache_limit_mb": 1024}"#).unwrap();
         assert_eq!(cfg.cache_limit_mb, 1024);
         assert!(cfg.pause_on_fullscreen);
-        assert_eq!(cfg.performance_mode, PerformanceMode::AutoEfficiency);
+        assert_eq!(cfg.performance_mode, PerformanceMode::OriginalFidelity);
     }
 }

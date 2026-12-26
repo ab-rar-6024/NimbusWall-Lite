@@ -1,0 +1,367 @@
+﻿{
+    "Version":  "1.4.2",
+    "Backend":  "DirectComposition",
+    "Video":  "D:\\Wallpaper\\Samurai VS Dragon.mp4",
+    "Timestamp":  "2026-12-26T19:59:09.7600895+05:30",
+    "Baseline":  {
+                     "PrivWS":  130.18,
+                     "PrivCmt":  171.56,
+                     "TotWS":  169.94,
+                     "GpuSh":  395.75,
+                     "GpuDed":  0,
+                     "Dec":  22.9,
+                     "VP":  24.15,
+                     "Gpu3D":  0,
+                     "Thr":  35,
+                     "Hdl":  842
+                 },
+    "PauseResumeSamples":  [
+                               {
+                                   "Cycle":  1,
+                                   "Phase":  "Paused",
+                                   "Metrics":  {
+                                                   "PrivWS":  125.61,
+                                                   "PrivCmt":  172.65,
+                                                   "TotWS":  171.54,
+                                                   "GpuSh":  369,
+                                                   "GpuDed":  0,
+                                                   "Dec":  0,
+                                                   "VP":  0,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  33,
+                                                   "Hdl":  896
+                                               }
+                               },
+                               {
+                                   "Cycle":  1,
+                                   "Phase":  "Resumed",
+                                   "Metrics":  {
+                                                   "PrivWS":  129.3,
+                                                   "PrivCmt":  178.37,
+                                                   "TotWS":  178.05,
+                                                   "GpuSh":  396.01,
+                                                   "GpuDed":  0,
+                                                   "Dec":  19.9,
+                                                   "VP":  22.43,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  30,
+                                                   "Hdl":  897
+                                               }
+                               },
+                               {
+                                   "Cycle":  5,
+                                   "Phase":  "Paused",
+                                   "Metrics":  {
+                                                   "PrivWS":  141.75,
+                                                   "PrivCmt":  188.71,
+                                                   "TotWS":  187.71,
+                                                   "GpuSh":  383.54,
+                                                   "GpuDed":  0,
+                                                   "Dec":  0,
+                                                   "VP":  0,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  35,
+                                                   "Hdl":  916
+                                               }
+                               },
+                               {
+                                   "Cycle":  5,
+                                   "Phase":  "Resumed",
+                                   "Metrics":  {
+                                                   "PrivWS":  141.33,
+                                                   "PrivCmt":  189.64,
+                                                   "TotWS":  189.86,
+                                                   "GpuSh":  410.29,
+                                                   "GpuDed":  0,
+                                                   "Dec":  22.88,
+                                                   "VP":  26.97,
+                                                   "Gpu3D":  0.14,
+                                                   "Thr":  36,
+                                                   "Hdl":  933
+                                               }
+                               },
+                               {
+                                   "Cycle":  10,
+                                   "Phase":  "Paused",
+                                   "Metrics":  {
+                                                   "PrivWS":  147.86,
+                                                   "PrivCmt":  193.7,
+                                                   "TotWS":  193.88,
+                                                   "GpuSh":  383.54,
+                                                   "GpuDed":  0,
+                                                   "Dec":  0,
+                                                   "VP":  0,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  37,
+                                                   "Hdl":  920
+                                               }
+                               },
+                               {
+                                   "Cycle":  10,
+                                   "Phase":  "Resumed",
+                                   "Metrics":  {
+                                                   "PrivWS":  142.65,
+                                                   "PrivCmt":  190.83,
+                                                   "TotWS":  191,
+                                                   "GpuSh":  410.29,
+                                                   "GpuDed":  0,
+                                                   "Dec":  18.15,
+                                                   "VP":  20.58,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  36,
+                                                   "Hdl":  933
+                                               }
+                               },
+                               {
+                                   "Cycle":  15,
+                                   "Phase":  "Paused",
+                                   "Metrics":  {
+                                                   "PrivWS":  160.45,
+                                                   "PrivCmt":  206.14,
+                                                   "TotWS":  206.52,
+                                                   "GpuSh":  398.08,
+                                                   "GpuDed":  0,
+                                                   "Dec":  0,
+                                                   "VP":  0,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  37,
+                                                   "Hdl":  930
+                                               }
+                               },
+                               {
+                                   "Cycle":  15,
+                                   "Phase":  "Resumed",
+                                   "Metrics":  {
+                                                   "PrivWS":  156.02,
+                                                   "PrivCmt":  204.02,
+                                                   "TotWS":  204.1,
+                                                   "GpuSh":  424.82,
+                                                   "GpuDed":  0,
+                                                   "Dec":  26.56,
+                                                   "VP":  28.06,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  29,
+                                                   "Hdl":  920
+                                               }
+                               },
+                               {
+                                   "Cycle":  20,
+                                   "Phase":  "Paused",
+                                   "Metrics":  {
+                                                   "PrivWS":  191.6,
+                                                   "PrivCmt":  237.94,
+                                                   "TotWS":  237.69,
+                                                   "GpuSh":  433.77,
+                                                   "GpuDed":  0,
+                                                   "Dec":  0,
+                                                   "VP":  0,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  36,
+                                                   "Hdl":  928
+                                               }
+                               },
+                               {
+                                   "Cycle":  20,
+                                   "Phase":  "Resumed",
+                                   "Metrics":  {
+                                                   "PrivWS":  195.2,
+                                                   "PrivCmt":  244.45,
+                                                   "TotWS":  244.29,
+                                                   "GpuSh":  460.52,
+                                                   "GpuDed":  0,
+                                                   "Dec":  42.22,
+                                                   "VP":  46.56,
+                                                   "Gpu3D":  0,
+                                                   "Thr":  32,
+                                                   "Hdl":  930
+                                               }
+                               }
+                           ],
+    "PlayStopSamples":  [
+                            {
+                                "Cycle":  1,
+                                "Phase":  "Stopped",
+                                "Metrics":  {
+                                                "PrivWS":  23.46,
+                                                "PrivCmt":  30.97,
+                                                "TotWS":  60.29,
+                                                "GpuSh":  0,
+                                                "GpuDed":  0,
+                                                "Dec":  0,
+                                                "VP":  0,
+                                                "Gpu3D":  0,
+                                                "Thr":  15,
+                                                "Hdl":  677
+                                            }
+                            },
+                            {
+                                "Cycle":  1,
+                                "Phase":  "Playing",
+                                "Metrics":  {
+                                                "PrivWS":  231.93,
+                                                "PrivCmt":  279.27,
+                                                "TotWS":  281.31,
+                                                "GpuSh":  496.7,
+                                                "GpuDed":  0,
+                                                "Dec":  22.45,
+                                                "VP":  23.86,
+                                                "Gpu3D":  0,
+                                                "Thr":  32,
+                                                "Hdl":  917
+                                            }
+                            },
+                            {
+                                "Cycle":  5,
+                                "Phase":  "Stopped",
+                                "Metrics":  {
+                                                "PrivWS":  24.74,
+                                                "PrivCmt":  33.65,
+                                                "TotWS":  61.64,
+                                                "GpuSh":  0,
+                                                "GpuDed":  0,
+                                                "Dec":  0,
+                                                "VP":  0,
+                                                "Gpu3D":  0,
+                                                "Thr":  17,
+                                                "Hdl":  698
+                                            }
+                            },
+                            {
+                                "Cycle":  5,
+                                "Phase":  "Playing",
+                                "Metrics":  {
+                                                "PrivWS":  197.09,
+                                                "PrivCmt":  243.42,
+                                                "TotWS":  246.35,
+                                                "GpuSh":  460.52,
+                                                "GpuDed":  0,
+                                                "Dec":  39.35,
+                                                "VP":  44.97,
+                                                "Gpu3D":  0,
+                                                "Thr":  34,
+                                                "Hdl":  941
+                                            }
+                            },
+                            {
+                                "Cycle":  10,
+                                "Phase":  "Stopped",
+                                "Metrics":  {
+                                                "PrivWS":  26.22,
+                                                "PrivCmt":  33.14,
+                                                "TotWS":  63.34,
+                                                "GpuSh":  0,
+                                                "GpuDed":  0,
+                                                "Dec":  0,
+                                                "VP":  0,
+                                                "Gpu3D":  0,
+                                                "Thr":  17,
+                                                "Hdl":  705
+                                            }
+                            },
+                            {
+                                "Cycle":  10,
+                                "Phase":  "Playing",
+                                "Metrics":  {
+                                                "PrivWS":  184.54,
+                                                "PrivCmt":  231.83,
+                                                "TotWS":  234.47,
+                                                "GpuSh":  446.23,
+                                                "GpuDed":  0,
+                                                "Dec":  18.17,
+                                                "VP":  20.32,
+                                                "Gpu3D":  0,
+                                                "Thr":  33,
+                                                "Hdl":  933
+                                            }
+                            },
+                            {
+                                "Cycle":  15,
+                                "Phase":  "Stopped",
+                                "Metrics":  {
+                                                "PrivWS":  27.11,
+                                                "PrivCmt":  34.36,
+                                                "TotWS":  64.26,
+                                                "GpuSh":  0,
+                                                "GpuDed":  0,
+                                                "Dec":  0,
+                                                "VP":  0,
+                                                "Gpu3D":  0,
+                                                "Thr":  18,
+                                                "Hdl":  708
+                                            }
+                            },
+                            {
+                                "Cycle":  15,
+                                "Phase":  "Playing",
+                                "Metrics":  {
+                                                "PrivWS":  183.45,
+                                                "PrivCmt":  227.62,
+                                                "TotWS":  230.81,
+                                                "GpuSh":  439.6,
+                                                "GpuDed":  0,
+                                                "Dec":  24.56,
+                                                "VP":  26.4,
+                                                "Gpu3D":  0,
+                                                "Thr":  34,
+                                                "Hdl":  935
+                                            }
+                            },
+                            {
+                                "Cycle":  20,
+                                "Phase":  "Stopped",
+                                "Metrics":  {
+                                                "PrivWS":  27.5,
+                                                "PrivCmt":  34.87,
+                                                "TotWS":  64.67,
+                                                "GpuSh":  0,
+                                                "GpuDed":  0,
+                                                "Dec":  0,
+                                                "VP":  0,
+                                                "Gpu3D":  0,
+                                                "Thr":  16,
+                                                "Hdl":  702
+                                            }
+                            },
+                            {
+                                "Cycle":  20,
+                                "Phase":  "Playing",
+                                "Metrics":  {
+                                                "PrivWS":  164.69,
+                                                "PrivCmt":  207.34,
+                                                "TotWS":  211.8,
+                                                "GpuSh":  417.69,
+                                                "GpuDed":  0,
+                                                "Dec":  23.29,
+                                                "VP":  24.89,
+                                                "Gpu3D":  0,
+                                                "Thr":  31,
+                                                "Hdl":  928
+                                            }
+                            }
+                        ],
+    "FinalStop1s":  {
+                        "PrivWS":  27.9,
+                        "PrivCmt":  34.41,
+                        "TotWS":  65.08,
+                        "GpuSh":  0,
+                        "GpuDed":  0,
+                        "Dec":  0,
+                        "VP":  0,
+                        "Gpu3D":  0,
+                        "Thr":  16,
+                        "Hdl":  700
+                    },
+    "FinalStop5s":  {
+                        "PrivWS":  16.1,
+                        "PrivCmt":  23.64,
+                        "TotWS":  54.08,
+                        "GpuSh":  0,
+                        "GpuDed":  0,
+                        "Dec":  0,
+                        "VP":  0,
+                        "Gpu3D":  0,
+                        "Thr":  13,
+                        "Hdl":  688
+                    },
+    "ExitRemaining":  0
+}

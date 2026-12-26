@@ -6,9 +6,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::budget::estimated_cost_score;
 use crate::config::PerformanceMode;
 use crate::paths::{atomic_write_bytes, is_supported_video_path, sanitize_id};
 use crate::{unix_now_secs, CoreError, CoreResult};
+use sha2::{Digest, Sha256};
 
 /// A pre-encoded optimized variant linked to an original local wallpaper.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,8 +64,94 @@ pub struct LocalWallpaper {
     pub duration_secs: Option<f64>,
     #[serde(default)]
     pub codec: Option<String>,
+    /// Universal fast content fingerprint (SHA-256 of size + head 1 MB + tail 1 MB).
+    #[serde(default)]
+    pub source_fingerprint: Option<String>,
     #[serde(default)]
     pub variants: Vec<LocalVariant>,
+}
+
+/// Computes a fast, deterministic content fingerprint for any video file
+/// without loading the entire video into RAM.
+pub fn compute_source_fingerprint(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(len.to_le_bytes());
+    let chunk_cap = 1024 * 1024usize;
+    let mut buf = vec![0u8; chunk_cap.min(len as usize).max(1)];
+    if len > 0 {
+        let n = f.read(&mut buf).ok()?;
+        hasher.update(&buf[..n]);
+        if len > (chunk_cap as u64) * 2 {
+            let _ = f.seek(SeekFrom::End(-(chunk_cap as i64)));
+            let n2 = f.read(&mut buf).ok()?;
+            hasher.update(&buf[..n2]);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Some(hex)
+}
+
+/// Returns a comparable hardware cost score for ranking local variants (lower = lighter).
+pub fn variant_cost_score(v: &LocalVariant) -> u64 {
+    estimated_cost_score(v.width, v.height, v.fps, &v.codec)
+}
+
+/// Loads `variants_meta.json` from a variant folder matching `entry`'s id or stem.
+/// Universal for any wallpaper — zero hardcoded wallpaper names.
+pub fn auto_discover_variants(entry: &LocalWallpaper, variants_root: &Path) -> Vec<LocalVariant> {
+    if !variants_root.is_dir() {
+        return Vec::new();
+    }
+    let stem_slug = Path::new(&entry.path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| sanitize_id(s).ok())
+        .unwrap_or_default();
+    let mut candidates = vec![variants_root.join(&entry.id)];
+    if !stem_slug.is_empty() && stem_slug != entry.id {
+        candidates.push(variants_root.join(&stem_slug));
+    }
+    // Also check any folder whose slug starts with the sanitized stem (e.g. `samurai-vs-dragon`).
+    if let Ok(rd) = fs::read_dir(variants_root) {
+        for item in rd.flatten() {
+            let p = item.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let norm = name.to_ascii_lowercase();
+                    if (!stem_slug.is_empty()
+                        && (norm == stem_slug || stem_slug.starts_with(&norm)))
+                        && !candidates.iter().any(|c| c == &p)
+                    {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+    }
+    for dir in candidates {
+        let meta_path = dir.join("variants_meta.json");
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(list) =
+                serde_json::from_str::<Vec<LocalVariant>>(raw.trim_start_matches('\u{FEFF}'))
+            {
+                let valid: Vec<LocalVariant> = list
+                    .into_iter()
+                    .filter(|v| v.hw_compatible && Path::new(&v.path).exists())
+                    .collect();
+                if !valid.is_empty() {
+                    return valid;
+                }
+            }
+        }
+    }
+    Vec::new()
 }
 
 /// Selects the most appropriate local file (original or optimized variant) for the active
@@ -94,24 +182,33 @@ pub fn select_local_variant(
         exceeds_profile: false,
     };
 
-    if mode == PerformanceMode::Ultra || allow_original_override {
+    if mode.is_original_fidelity() || allow_original_override {
         return orig;
     }
 
     let native_h = display_height.max(720);
     let (max_h, max_fps): (u32, f64) = match mode {
-        PerformanceMode::UltraEco => (800, 15.0),
+        PerformanceMode::OriginalFidelity => return orig,
+        PerformanceMode::UltraEco => (800, 12.0),
         PerformanceMode::Eco => (native_h, 15.0),
         PerformanceMode::AutoEfficiency => {
             if on_battery {
-                (800.min(native_h), 15.0)
+                (800.min(native_h), 12.0)
             } else {
                 (native_h, 24.0)
             }
         }
         PerformanceMode::Balanced => (native_h, 30.0),
         PerformanceMode::Quality => (1600.max(native_h), 30.0),
-        PerformanceMode::Ultra => return orig,
+        // Ultra requests highest quality, but still reports `exceeds_profile` when
+        // unoptimized 4K exceeds typical strict budgets unless Unlimited override is set.
+        PerformanceMode::Ultra => {
+            let orig_h = entry.height.unwrap_or(0);
+            return ResolvedLocalMedia {
+                exceeds_profile: orig_h >= 2160,
+                ..orig
+            };
+        }
     };
 
     let best = entry
@@ -253,6 +350,7 @@ impl LocalLibrary {
             fps: None,
             duration_secs: None,
             codec: None,
+            source_fingerprint: compute_source_fingerprint(file_path),
             variants: Vec::new(),
         };
         self.entries.push(entry.clone());
@@ -322,6 +420,7 @@ mod tests {
             fps: Some(60.0),
             duration_secs: Some(25.0),
             codec: Some("H.264".to_string()),
+            source_fingerprint: None,
             variants: vec![
                 mk(
                     "800p15 H264",
@@ -401,9 +500,16 @@ mod tests {
         let ultra = select_local_variant(&entry, PerformanceMode::Ultra, 1200, false, false);
         assert!(!ultra.is_optimized_variant);
         assert_eq!(ultra.label, "Original");
+        assert!(ultra.exceeds_profile);
 
         let ov = select_local_variant(&entry, PerformanceMode::AutoEfficiency, 1200, false, true);
         assert!(!ov.is_optimized_variant);
+
+        // Universal fingerprint is deterministic for identical content.
+        let fp1 = compute_source_fingerprint(&dir.join("orig.mp4"));
+        let fp2 = compute_source_fingerprint(&dir.join("orig.mp4"));
+        assert!(fp1.is_some());
+        assert_eq!(fp1, fp2);
 
         let _ = fs::remove_dir_all(&dir);
     }

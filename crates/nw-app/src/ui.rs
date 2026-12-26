@@ -1218,7 +1218,7 @@ impl SettingsWindowState {
             C_TEXT,
         );
         d.draw_text(
-            "v1.3.0  •  Native Engine",
+            "v1.4.2  •  Native",
             RectF::new(58.0, 38.0, 146.0, 16.0),
             &d.f_small,
             C_TEXT_MUTED,
@@ -1538,7 +1538,7 @@ impl SettingsWindowState {
             C_TEXT,
         );
         d.draw_text_right(
-            "Auto Efficiency prefers native resolution + HW codecs",
+            "Original Fidelity preserves source; other modes save power",
             RectF::new(pm_card.x + 210.0, pm_card.y + 12.0, pm_card.w - 226.0, 18.0),
             &d.f_small,
             C_TEXT_MUTED,
@@ -1596,11 +1596,11 @@ impl SettingsWindowState {
             ),
             ("GPU DECODE", gpu_str, gpu_sub, C_TEXT),
             (
-                "PRESENTED FPS",
+                "RENDERED FPS",
                 format!("{fps:.1}"),
                 ctrl.last_resume_latency_ms
                     .map(|ms| format!("Last resume: {ms} ms"))
-                    .unwrap_or_else(|| "Zero-readback swap chain".to_string()),
+                    .unwrap_or_else(|| "MF presenter submissions".to_string()),
                 C_TEXT,
             ),
         ];
@@ -1629,7 +1629,7 @@ impl SettingsWindowState {
         }
 
         // Bottom efficiency & optimization strip
-        let info = RectF::new(x, 524.0, w, 72.0);
+        let info = RectF::new(x, 524.0, w, 118.0);
         d.fill_round(info, 10.0, C_CARD);
         d.stroke_round(info, 10.0, C_BORDER, 1.0);
         let attach_lbl = if ctrl.wallpaper_attached {
@@ -1640,8 +1640,8 @@ impl SettingsWindowState {
         let gpu_lbl = ctrl
             .player
             .as_ref()
-            .map(|p| p.adapter_info.description.as_str())
-            .unwrap_or("playback GPU resources released");
+            .map(|p| format!("{} [{}]", p.adapter_info.description, p.backend.label()))
+            .unwrap_or_else(|| "playback GPU resources released".to_string());
         let (dw, dh) = ctrl.display_resolution;
         let orig_lbl = ctrl
             .active_original_resolution
@@ -1661,7 +1661,7 @@ impl SettingsWindowState {
         );
         d.draw_text(
             &format!(
-                "Display: {dw}×{dh}  •  Orig: {orig_lbl}  •  Variant: {}  •  {} / {}  •  Shared GPU: {}",
+                "Display: {dw}×{dh}  •  Orig: {orig_lbl}  •  Active: {}  •  {} / {}  •  Shared GPU: {}",
                 ctrl.active_variant_label,
                 ctrl.active_container_label,
                 ctrl.active_codec_hint,
@@ -1680,15 +1680,68 @@ impl SettingsWindowState {
                 C_TEXT_MUTED
             },
         );
+        // Compact GPU Budget proxy indicator row
+        let b_status = ctrl.budget_ctrl.status;
+        let b_color = match b_status {
+            nw_core::budget::BudgetStatus::WithinBudget => C_ACCENT,
+            nw_core::budget::BudgetStatus::Measuring
+            | nw_core::budget::BudgetStatus::Optimizing => C_INFO,
+            nw_core::budget::BudgetStatus::ReducedQuality => C_WARN,
+            nw_core::budget::BudgetStatus::BudgetExceeded
+            | nw_core::budget::BudgetStatus::StaticFallback => C_DANGER,
+            nw_core::budget::BudgetStatus::Unlimited => C_TEXT_MUTED,
+        };
+        let b_target = if ctrl.config.allow_original_4k_override
+            || ctrl.config.gpu_budget == GpuBudget::Unlimited
+        {
+            "Unlimited override".to_string()
+        } else {
+            ctrl.config.gpu_budget.display_name().to_string()
+        };
+        let b_proxy = ctrl
+            .last_app_gpu_pct
+            .map(|v| format!("{v:.1}%"))
+            .unwrap_or_else(|| "Measuring".to_string());
+        let b_reason = ctrl
+            .budget_reason
+            .as_deref()
+            .unwrap_or("Global budget applies to all modes (max single engine proxy)");
+        d.draw_line(
+            info.x + 16.0,
+            info.y + 66.0,
+            info.x + info.w - 16.0,
+            info.y + 66.0,
+            C_BORDER,
+            1.0,
+        );
+        d.draw_text(
+            &format!(
+                "GPU Budget: {}  •  Target: {}  •  Max Engine (proxy): {}  •  Mode: {}  •  Preferred: {}",
+                b_status.label(),
+                b_target,
+                b_proxy,
+                ctrl.config.performance_mode.display_name(),
+                ctrl.preferred_variant_label,
+            ),
+            RectF::new(info.x + 16.0, info.y + 74.0, info.w - 32.0, 18.0),
+            &d.f_small,
+            b_color,
+        );
+        d.draw_text(
+            b_reason,
+            RectF::new(info.x + 16.0, info.y + 93.0, info.w - 32.0, 16.0),
+            &d.f_small,
+            C_TEXT_MUTED,
+        );
         self.btn(
             d,
-            RectF::new(info.x + info.w - 168.0, info.y + 20.0, 152.0, 32.0),
+            RectF::new(info.x + info.w - 168.0, info.y + 18.0, 152.0, 32.0),
             "Optimize Wallpaper",
             UiAction::OptimizeWallpaper,
             BtnStyle::Secondary,
         );
 
-        618.0
+        658.0
     }
 
     fn render_cloud(
@@ -2788,7 +2841,9 @@ impl SettingsWindowState {
             }
             UiAction::LocalAdd => {
                 if let Some(path) = pick_video_file(self.hwnd) {
-                    let _ = ctrl.library.import_file(&path);
+                    if let Ok(entry) = ctrl.library.import_file(&path) {
+                        ctrl.try_auto_attach_variants_for(&entry.id);
+                    }
                     let _ = ctrl.library.save_atomic(&ctrl.paths.library_file);
                 }
             }
@@ -3109,8 +3164,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 let mut buf = vec![0u16; len as usize + 1];
                 let got = DragQueryFileW(hdrop, i, Some(&mut buf));
                 let p = PathBuf::from(String::from_utf16_lossy(&buf[..got as usize]));
-                if is_supported_video_path(&p) && ctrl.library.import_file(&p).is_ok() {
-                    imported += 1;
+                if is_supported_video_path(&p) {
+                    if let Ok(entry) = ctrl.library.import_file(&p) {
+                        ctrl.try_auto_attach_variants_for(&entry.id);
+                        imported += 1;
+                    }
                 }
             }
             DragFinish(hdrop);
@@ -3144,8 +3202,10 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            let state = Box::from_raw(ptr);
+            let mut state = Box::from_raw(ptr);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            state.thumb_cache.clear();
+            state.d2d = None;
             if !state.controller_ptr.is_null() {
                 let ctrl = &mut *state.controller_ptr;
                 ctrl.settings_hwnd = HWND::default();

@@ -93,6 +93,19 @@ mod app_win {
             }
             found
         };
+        let arg_backend: nw_win32::player::PlayerBackend = {
+            let mut it = std::env::args().skip(1);
+            let mut b = nw_win32::player::PlayerBackend::HwndRender;
+            while let Some(a) = it.next() {
+                if a == "--backend" {
+                    if let Some(val) = it.next() {
+                        b = nw_win32::player::PlayerBackend::from_cli(&val);
+                    }
+                    break;
+                }
+            }
+            b
+        };
         let notify_existing = arg_show || (!arg_minimized && arg_motion_pack.is_none());
 
         let Ok(Some(instance_guard)) =
@@ -179,7 +192,8 @@ mod app_win {
         let taskbar_created_msg =
             unsafe { RegisterWindowMessageW(PCWSTR(to_wide_null("TaskbarCreated").as_ptr())) };
 
-        let ctrl = AppController::new(main_hwnd, wp_hwnd);
+        let mut ctrl = AppController::new(main_hwnd, wp_hwnd);
+        ctrl.player_backend = arg_backend;
         let start_minimized = if arg_show {
             false
         } else if arg_minimized {

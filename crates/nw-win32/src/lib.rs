@@ -13,6 +13,8 @@ pub mod gpu;
 #[cfg(windows)]
 pub mod metrics;
 #[cfg(windows)]
+pub mod onevpl;
+#[cfg(windows)]
 pub mod player;
 #[cfg(windows)]
 pub mod power_win;
@@ -20,6 +22,8 @@ pub mod power_win;
 pub mod probe;
 #[cfg(windows)]
 pub mod single_instance;
+#[cfg(windows)]
+pub mod sourcereader;
 #[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]

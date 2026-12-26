@@ -1,6 +1,6 @@
 ; Per-user NSIS installer for NimbusWall Lite (no administrator privileges required).
 !ifndef VERSION
-  !define VERSION "1.3.0"
+  !define VERSION "1.4.2"
 !endif
 
 Name "NimbusWall Lite ${VERSION}"
@@ -13,12 +13,12 @@ SetCompressor /SOLID lzma
 Icon "..\assets\branding\nimbuswall.ico"
 UninstallIcon "..\assets\branding\nimbuswall.ico"
 
-VIProductVersion "1.3.0.0"
+VIProductVersion "1.4.2.0"
 VIAddVersionKey "ProductName" "NimbusWall Lite"
 VIAddVersionKey "FileDescription" "NimbusWall Lite Installer"
 VIAddVersionKey "CompanyName" "Mohamed Abrar S A"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Mohamed Abrar S A"
-VIAddVersionKey "FileVersion" "1.3.0.0"
+VIAddVersionKey "FileVersion" "1.4.2.0"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 
 Page components

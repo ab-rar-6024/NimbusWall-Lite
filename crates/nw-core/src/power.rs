@@ -109,12 +109,8 @@ pub fn evaluate_power_policy(
 
     // Maximized window / obscured desktop: lightweight pause first;
     // AppController promotes to DeepSuspend after `deep_suspend_after_secs`.
-    let pause_obscured = cfg.pause_on_maximized
-        || cfg.pause_when_desktop_hidden
-        || matches!(
-            cfg.performance_mode,
-            PerformanceMode::UltraEco | PerformanceMode::Eco | PerformanceMode::AutoEfficiency
-        );
+    // Respect explicit user settings in every mode (both default to enabled).
+    let pause_obscured = cfg.pause_on_maximized || cfg.pause_when_desktop_hidden;
     if pause_obscured && snap.desktop_obscured_by_maximized {
         return PowerDecision::Pause(PauseReason::DesktopObscured);
     }
@@ -256,5 +252,28 @@ mod tests {
 
         let locked = PowerDecision::DeepSuspend(PauseReason::ScreenLocked);
         assert_eq!(gate.update(locked, 1850), Some(locked));
+    }
+
+    #[test]
+    fn efficiency_modes_respect_explicit_user_occlusion_toggles() {
+        let mut cfg = AppConfig {
+            performance_mode: PerformanceMode::AutoEfficiency,
+            pause_on_maximized: false,
+            pause_when_desktop_hidden: false,
+            ..AppConfig::default()
+        };
+        let snap = PowerSnapshot {
+            desktop_obscured_by_maximized: true,
+            ..PowerSnapshot::default()
+        };
+        assert_eq!(
+            evaluate_power_policy(&cfg, &snap, false),
+            PowerDecision::Play
+        );
+        cfg.pause_on_maximized = true;
+        assert_eq!(
+            evaluate_power_policy(&cfg, &snap, false),
+            PowerDecision::Pause(PauseReason::DesktopObscured)
+        );
     }
 }
